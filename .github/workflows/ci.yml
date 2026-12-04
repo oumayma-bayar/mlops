@@ -1,0 +1,116 @@
+
+# Nom affiché dans l'onglet Actions de GitHub
+name: CI churn
+
+# Déclenchement du workflow
+on:
+  push:
+    branches:
+      - develop
+      - "tp*"
+
+  pull_request:
+    branches:
+      - develop
+
+jobs:
+
+  # ==========================================
+  # JOB 1 : Entraîner le modèle et lancer les tests
+  # ==========================================
+  tests:
+    # Machine Linux fournie par GitHub
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # 1. Récupérer le code du dépôt
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      # 2. Installer Python 3.11 et activer le cache pip
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      # 3. Installer les dépendances
+      - name: Installer les bibliothèques
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      # 4. Entraîner le modèle
+      - name: Entraîner le modèle
+        run: python entrainer_ci.py
+
+      # 5. Exécuter les tests Pytest
+      - name: Lancer les tests
+        run: pytest test_ci.py -v
+
+      # 6. Conserver le modèle pour le job suivant
+      # Le dossier model/ n'est pas stocké dans Git
+      - name: Conserver le modèle
+        uses: actions/upload-artifact@v4
+        with:
+          name: modele
+          path: model/
+
+
+  # ==========================================
+  # JOB 2 : Construire et publier l'image Docker
+  # ==========================================
+  image:
+    # Ce job démarre uniquement si le job tests réussit
+    needs: tests
+
+    runs-on: ubuntu-latest
+
+    # Autorisations du jeton GitHub
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+
+      # 1. Récupérer le code du dépôt
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      # 2. Télécharger le modèle généré par le job tests
+      - name: Télécharger le modèle
+        uses: actions/download-artifact@v4
+        with:
+          name: modele
+          path: model
+
+      # 3. Calculer le nom de l'image Docker
+      # Format : ghcr.io/<compte-en-minuscules>/churn-api
+      - name: Calculer le nom de l'image
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "IMAGE=ghcr.io/$OWNER/churn-api" >> "$GITHUB_ENV"
+
+      # 4. Construire l'image Docker avec deux tags
+      - name: Construire l'image
+        run: |
+          docker build \
+            -t $IMAGE:latest \
+            -t $IMAGE:${{ github.sha }} .
+
+      # 5. Se connecter à GitHub Container Registry
+      # Cette étape s'exécute uniquement sur develop
+      - name: Se connecter à GHCR
+        if: github.ref == 'refs/heads/develop'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 6. Publier l'image sur GHCR
+      # Cette étape s'exécute uniquement sur develop
+      - name: Publier l'image
+        if: github.ref == 'refs/heads/develop'
+        run: |
+          docker push $IMAGE:latest
+          docker push $IMAGE:${{ github.sha }}
