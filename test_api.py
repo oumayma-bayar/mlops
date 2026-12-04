@@ -1,98 +1,79 @@
+# ===== 1. Importer les bibliothèques =====
+import mlflow
+import mlflow.sklearn
+import pandas as pd
 
-# ============================================================
-# 1. IMPORTER LA BIBLIOTHÈQUE
-# ============================================================
-
-import requests
-
-
-# ============================================================
-# 2. DÉFINIR L'ADRESSE DE L'API
-# ============================================================
-
-URL = "http://localhost:8000"
+from mlflow import MlflowClient
+from sklearn.ensemble import RandomForestClassifier
 
 
-# ============================================================
-# 3. TESTER LA ROUTE GET /health
-# ============================================================
+# ===== 2. Se connecter au serveur MLflow lancé par Docker Compose =====
+# Depuis notre poste, le serveur est accessible sur localhost:5000
+mlflow.set_tracking_uri("http://localhost:5000")
 
-# Vérifier que l'API est opérationnelle
-response = requests.get(URL + "/health")
-
-print("GET /health ->", response.status_code, response.json())
+# Créer ou sélectionner l'expérience
+mlflow.set_experiment("churn-docker")
 
 
-# ============================================================
-# 4. TESTER LE PREMIER CLIENT
-# ============================================================
+# ===== 3. Lire et préparer les données =====
+df = pd.read_csv("churn_data.csv")
 
-# Client avec une faible ancienneté et une faible consommation
-client1 = {
-    "age": 35,
-    "salaire": 2500,
-    "abonnement": "Standard",
-    "anciennete": 1,
-    "consommation": 10
-}
-
-# Envoyer les données à la route /predict
-response = requests.post(
-    URL + "/predict",
-    json=client1
+# Séparer les variables explicatives et la variable cible
+# get_dummies transforme la colonne abonnement en colonnes binaires (0/1)
+X = pd.get_dummies(
+    df.drop(columns=["churn"]),
+    columns=["abonnement"]
 )
 
+y = df["churn"]
+
+
+# ===== 4. Entraîner le modèle =====
+modele = RandomForestClassifier(
+    n_estimators=100,
+    random_state=42
+)
+
+modele.fit(X, y)
+
+
+# ===== 5. Enregistrer le modèle dans le Model Registry =====
+# Le modèle sera enregistré sous le nom churn-model
+
+with mlflow.start_run():
+
+    mlflow.sklearn.log_model(
+        sk_model=modele,
+        name="model",
+        registered_model_name="churn-model",
+        serialization_format="cloudpickle"
+    )
+
+
+# ===== 6. Poser l'alias champion sur la version créée =====
+client = MlflowClient()
+
+# Récupérer les versions du modèle
+versions = client.search_model_versions(
+    "name='churn-model'"
+)
+
+# Récupérer la dernière version créée
+version = max(
+    versions,
+    key=lambda v: int(v.version)
+).version
+
+# Attribuer l'alias champion
+client.set_registered_model_alias(
+    "churn-model",
+    "champion",
+    version
+)
+
+
+# ===== 7. Afficher le résultat =====
 print(
-    "\nPOST /predict (client 1) ->",
-    response.status_code,
-    response.json()
+    f"Version {version} de churn-model "
+    "enregistrée avec l'alias champion"
 )
-
-
-# ============================================================
-# 5. TESTER LE DEUXIÈME CLIENT
-# ============================================================
-
-# Client fidèle avec une forte ancienneté et consommation
-client2 = {
-    "age": 50,
-    "salaire": 4000,
-    "abonnement": "Premium",
-    "anciennete": 10,
-    "consommation": 80
-}
-
-response = requests.post(
-    URL + "/predict",
-    json=client2
-)
-
-print(
-    "\nPOST /predict (client 2) ->",
-    response.status_code,
-    response.json()
-)
-
-
-# ============================================================
-# 6. TESTER UNE ERREUR DE VALIDATION
-# ============================================================
-
-# Copier le premier client et remplacer son âge par du texte
-mauvais = dict(client1, age="abc")
-
-response = requests.post(
-    URL + "/predict",
-    json=mauvais
-)
-
-print(
-    "\nPOST /predict (age='abc') ->",
-    response.status_code
-)
-
-# Afficher le message d'erreur renvoyé par FastAPI
-if response.status_code == 422:
-    print("Message :", response.json()["detail"][0]["msg"])
-else:
-    print("Réponse :", response.json())

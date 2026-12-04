@@ -1,56 +1,51 @@
 
-# Deux services : MLflow et API Churn
+# Deux services : le serveur MLflow et notre API
 services:
 
-  # -----------------------------------------
-  # SERVICE 1 : Serveur MLflow
-  # Tracking + Model Registry
-  # -----------------------------------------
+  # ----- Service 1 : Serveur MLflow (Tracking + Registry) -----
   mlflow:
-    # Image officielle MLflow
+    # Image officielle téléchargée depuis le registre GHCR
     image: ghcr.io/mlflow/mlflow:v3.17.1
 
-    # Commande de démarrage
+    # Commande de démarrage du serveur MLflow
     command: >
-      mlflow server
-      --host 0.0.0.0
-      --port 5000
+      mlflow server --host 0.0.0.0 --port 5000
       --backend-store-uri sqlite:////mlflow/mlflow.db
       --artifacts-destination /mlflow/artifacts
+      --allowed-hosts mlflow:5000,localhost:5000
 
-    # Interface MLflow
+    # Interface MLflow accessible sur http://localhost:5000
     ports:
       - "5000:5000"
 
-    # Volume persistant
+    # Volume persistant pour conserver les données MLflow
     volumes:
       - mlflow-data:/mlflow
 
-  # -----------------------------------------
-  # SERVICE 2 : API FastAPI
-  # -----------------------------------------
+  # ----- Service 2 : Notre API FastAPI -----
   api:
-    # Construire l'image depuis le Dockerfile
+    # Construire l'image à partir du Dockerfile du dossier courant
     build: .
 
-    # Port de l'API
+    # API accessible sur http://localhost:8000
     ports:
       - "8000:8000"
 
-    # Variables d'environnement
+    # Variables d'environnement utilisées par app.py
     environment:
+      # Nom du service MLflow utilisé comme adresse interne
       MLFLOW_TRACKING_URI: http://mlflow:5000
+
+      # Charger le modèle Champion depuis le Model Registry
       MODEL_URI: models:/churn-model@champion
 
     # Démarrer MLflow avant l'API
     depends_on:
       - mlflow
 
-    # Redémarrage automatique en cas d'échec
+    # Redémarrer l'API en cas d'échec
     restart: on-failure
 
-# -----------------------------------------
-# VOLUME PERSISTANT
-# -----------------------------------------
+# ----- Déclaration des volumes persistants -----
 volumes:
   mlflow-data:
